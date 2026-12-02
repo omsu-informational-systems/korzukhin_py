@@ -284,6 +284,9 @@ class KafkaWorker:
                     self._stop.wait(30)
                     continue
 
+                reg_consumer.close()
+                reg_consumer = None
+
                 self.status = "UP"
                 self.error_details = ""
 

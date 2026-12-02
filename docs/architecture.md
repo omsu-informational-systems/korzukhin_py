@@ -25,7 +25,7 @@ flowchart TB
     Service -- "3. Публикует торговые сигналы\n(strategy.recommendation.created)" --> Kafka
 
     Kafka -- "4. Доставляет результат регистрации\n(account.registration.result)" --> Service
-    Kafka -- "5. Доставляет закрытые свечи\n(market.candle.closed)" --> Service
+    Kafka -- "5. Доставляет market.candle.closed\nиз выбранного топика свечей" --> Service
 
     Platform <-->|"Читает запросы/рекомендации,\nпубликует свечи и расчёты портфелей"| Kafka
 ```

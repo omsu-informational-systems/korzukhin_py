@@ -1,6 +1,6 @@
 # SMA Crossover Strategy Service
 
-* **Автор:** Корзухин Михаил Алексеевич / МИБ-401
+* **Автор:** Корзухин Михаил / МИБ-401
 * **Назначение:** Микросервис стратегии SMA Crossover — формирует торговые сигналы на основе пересечения быстрой и медленной простых скользящих средних по ценам закрытия свечей. Подключается к преподавательской платформе через Apache Kafka.
 * **Проектный документ:** [docs/project-description.md](docs/project-description.md)
 * **Архитектурные схемы:** [docs/architecture.md](docs/architecture.md)
@@ -17,6 +17,7 @@
 Переменные окружения задаются в файле `.env`. Пример конфигурации — в `.env.example`.
 
 Файл `.env` содержит локальные настройки и не добавляется в репозиторий. Файл `.env.example` хранится в репозитории как шаблон.
+`.dockerignore` исключает локальные секреты и виртуальное окружение из контекста сборки Docker.
 
 | Переменная | По умолчанию | Описание |
 |---|---|---|
@@ -25,13 +26,13 @@
 | `PORT` | `8000` | Порт HTTP-сервера |
 | `SMA_FAST_PERIOD` | `10` | Период быстрой SMA |
 | `SMA_SLOW_PERIOD` | `30` | Период медленной SMA; должен быть больше Fast |
-| `KAFKA_BOOTSTRAP_SERVERS` | `omsu.7bits.it:9094` | Адрес Kafka-брокера |
+| `KAFKA_BOOTSTRAP_SERVERS` | — | Адрес Kafka-брокера, задаётся в `.env` |
 | `KAFKA_SECURITY_PROTOCOL` | `SASL_SSL` | Протокол подключения Kafka |
 | `KAFKA_SASL_MECHANISM` | `SCRAM-SHA-256` | Механизм аутентификации Kafka |
-| `KAFKA_AUTO_OFFSET_RESET` | `earliest` | Начальная позиция чтения при отсутствии сохранённого offset |
-| `KAFKA_USERNAME` | — | Имя пользователя Kafka |
-| `KAFKA_PASSWORD` | — | Пароль Kafka |
-| `ACCOUNT_SECRET_KEY` | — | Секрет платформы; хранить только в `.env` |
+| `KAFKA_AUTO_OFFSET_RESET` | `earliest` | Позиция чтения при отсутствии сохранённого offset: `earliest` — с начала доступной истории, `latest` — только новые сообщения |
+| `KAFKA_USERNAME` | — | Выданный Kafka key, используемый как логин; должен совпадать с `ACCOUNT_SECRET_KEY` |
+| `KAFKA_PASSWORD` | — | Отдельный пароль Kafka (secret), не значение `ACCOUNT_SECRET_KEY` |
+| `ACCOUNT_SECRET_KEY` | — | Выданный Kafka key (логин), который передаётся в поле `secretKey`; не Kafka-пароль |
 | `ACCOUNT_ID` | — | Уникальный идентификатор аккаунта |
 | `ACCOUNT_NAME` | пустая строка | Имя аккаунта в интерфейсе платформы |
 | `GROUP_ID` | — | Идентификатор учебной группы |
@@ -39,7 +40,7 @@
 | `KAFKA_GROUP_ID` | — | ID группы потребителя Kafka; у каждого студента свой |
 | `KAFKA_TOPIC_REG_REQUEST` | `account.registration.request` | Топик запросов регистрации |
 | `KAFKA_TOPIC_REG_RESULT` | `account.registration.result` | Топик результатов регистрации |
-| `KAFKA_TOPIC_CANDLE_CLOSED` | `market.candle.closed` | Топик закрытых свечей |
+| `KAFKA_TOPIC_CANDLE_CLOSED` | `market.candle.default` | Свечной Kafka-топик (`market.candle.default` или `market.candle.internal`, выбрать согласованный с преподавателем); тип события — `market.candle.closed` |
 | `KAFKA_TOPIC_RECOMMENDATION` | `strategy.recommendation.created` | Топик торговых рекомендаций |
 | `KAFKA_TOPIC_HEARTBEAT` | `account.service.heartbeat` | Топик heartbeat |
 
@@ -49,6 +50,7 @@
 
 ```
 ├── .env.example
+├── .dockerignore
 ├── .gitignore
 ├── Dockerfile
 ├── requirements.txt
@@ -74,34 +76,50 @@
 
 ## Сборка и запуск в Docker
 
-1. Создать файл `.env` в корне проекта, скопировав `.env.example`:
+1. Если `.env` ещё не существует, создать его из шаблона. Не перезаписывайте уже настроенный `.env`:
 
-```bash
-cp .env.example .env
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
 2. Заполнить необходимые переменные окружения (особенно `KAFKA_USERNAME`, `KAFKA_PASSWORD`, `ACCOUNT_SECRET_KEY`).
 
 3. Собрать образ и запустить контейнер:
 
-```bash
+```powershell
 docker build -t sma-crossover-strategy:latest .
 docker run --rm -d -p 8000:8000 --env-file .env --name sma-crossover-strategy sma-crossover-strategy:latest
 ```
 
 Проверка состояния:
 
-```bash
-curl http://localhost:8000/health
+```powershell
+curl.exe -i http://localhost:8000/health
 ```
 
 Документация API: `http://localhost:8000/docs`
 
 Остановка контейнера:
 
-```bash
+```powershell
 docker stop sma-crossover-strategy
 ```
+
+Изменения `.env` применяются только при создании контейнера. После изменения конфигурации пересоздайте контейнер; простой `docker restart` не перечитывает `--env-file`.
+
+### Проверка Kafka (ЛР2)
+
+После запуска проверьте логи:
+
+```powershell
+docker logs -f sma-crossover-strategy
+```
+
+Для успешного подключения ожидаются сообщения о подтверждённой регистрации (`Регистрация подтверждена`) и подписке (`Подписка на свечи: ...`). Тема подписки должна совпадать с темой, назначенной преподавателем. `market.candle.closed` — тип события внутри сообщения, а не имя Kafka-топика.
+
+Получение свечей проверяется по строкам вида `ticker=... seq=...`. Один только ответ `200` от `/health` подтверждает состояние сервиса, но не доказывает, что в топик поступают свечи. Запуск HISTORICAL/REALTIME-прогона выполняет преподаватель: попросите запустить прогон после появления в логах подписки и убедитесь, что его тема совпадает с `KAFKA_TOPIC_CANDLE_CLOSED`.
+
+`earliest` читает с наиболее раннего ещё доступного сообщения, если у consumer group нет сохранённой позиции; `latest` начинает с конца и пропускает уже опубликованную историю. Не переключайте существующую группу на `earliest` для большого накопленного топика без согласования: это может запустить обработку большого числа старых свечей.
 
 ## Локальный запуск (Windows PowerShell)
 

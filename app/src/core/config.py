@@ -57,9 +57,7 @@ class AppConfig:
             port=int(os.environ.get("PORT", "8000")),
             sma_fast_period=fast,
             sma_slow_period=slow,
-            bootstrap_servers=os.environ.get(
-                "KAFKA_BOOTSTRAP_SERVERS", "omsu.7bits.it:9094"
-            ),
+            bootstrap_servers=_require("KAFKA_BOOTSTRAP_SERVERS"),
             kafka_security_protocol=os.environ.get(
                 "KAFKA_SECURITY_PROTOCOL", "SASL_SSL"
             ),
@@ -84,7 +82,7 @@ class AppConfig:
                 "KAFKA_TOPIC_REG_RESULT", "account.registration.result"
             ),
             topic_candle_closed=os.environ.get(
-                "KAFKA_TOPIC_CANDLE_CLOSED", "market.candle.closed"
+                "KAFKA_TOPIC_CANDLE_CLOSED", "market.candle.default"
             ),
             topic_recommendation=os.environ.get(
                 "KAFKA_TOPIC_RECOMMENDATION", "strategy.recommendation.created"
