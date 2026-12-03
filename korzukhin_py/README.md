@@ -165,7 +165,7 @@ docker run --rm -d -p 8000:8000 --env-file .env -e SMA_FAST_PERIOD=2 -e SMA_SLOW
   "timestamp": "2026-01-01T00:03:00Z",
   "confidence": 1.0,
   "fast_sma": 4.5,
-  "slow_sma": 4.0
+  "slow_sma": 4.333333333333333
 }
 ```
 
