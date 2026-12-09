@@ -172,6 +172,7 @@ class RecommendationPayload:
 
     recommendationId: str
     sourceEventId: str
+    correlationId: str
     runId: str
     secretKey: str
     strategyId: str
