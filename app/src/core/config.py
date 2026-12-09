@@ -82,7 +82,7 @@ class AppConfig:
                 "KAFKA_TOPIC_REG_RESULT", "account.registration.result"
             ),
             topic_candle_closed=os.environ.get(
-                "KAFKA_TOPIC_CANDLE_CLOSED", "market.candle.default"
+                "KAFKA_TOPIC_CANDLE_CLOSED", "market.candle.closed"
             ),
             topic_recommendation=os.environ.get(
                 "KAFKA_TOPIC_RECOMMENDATION", "strategy.recommendation.created"

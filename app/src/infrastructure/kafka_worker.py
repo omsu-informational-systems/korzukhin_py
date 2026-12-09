@@ -21,7 +21,7 @@ from app.src.domain.entities import (
     RegistrationResultPayload,
     RecommendationPayload,
 )
-from app.src.domain.sma import SmaState
+from app.src.domain.sma import BLOCKED_SESSIONS, SmaStateRegistry
 
 logger = logging.getLogger("kafka_worker")
 
@@ -41,8 +41,8 @@ class KafkaWorker:
         self._published_recommendations = 0
         self._last_sequence_number: int | None = None
 
-        # SMA-состояние по тикерам
-        self._sma: dict[str, SmaState] = {}
+        # SMA-состояние по (runId, ticker)
+        self._registry = SmaStateRegistry(cfg.sma_fast_period, cfg.sma_slow_period)
 
         self._stop = threading.Event()
         self._thread = threading.Thread(
@@ -125,7 +125,10 @@ class KafkaWorker:
             processedCandles=self._processed_candles,
             publishedRecommendations=self._published_recommendations,
             lastProcessedSequenceNumber=self._last_sequence_number,
-            metadata={"appVersion": self.cfg.app_version},
+            metadata={
+                "appVersion": self.cfg.app_version,
+                "candleTopics": [self.cfg.topic_candle_closed],
+            },
         )
         envelope = MessageEnvelope(
             eventType="account.service.heartbeat",
@@ -167,34 +170,91 @@ class KafkaWorker:
             consumer.poll(0.2)
 
     def _process_candle(
-        self, event_id: str, candle: CandleClosedPayload, producer: Producer
+        self,
+        event_id: str,
+        correlation_id: str,
+        candle: CandleClosedPayload,
+        producer: Producer,
     ) -> None:
         start_ns = time.perf_counter_ns()
 
         ticker = candle.instrument.ticker
-        if ticker not in self._sma:
-            self._sma[ticker] = SmaState(
-                self.cfg.sma_fast_period, self.cfg.sma_slow_period
+        state = self._registry.get(candle.runId, ticker)
+
+        # --- Закрытие внутридневной позиции на новый торговый день ---
+        if state.needs_close(candle.tradingDate):
+            state.close_position()
+            logger.info(
+                "ticker=%s runId=%s trading_date=%s позиция закрыта (новый торговый день)",
+                ticker, candle.runId, candle.tradingDate,
             )
 
-        state = self._sma[ticker]
-        state.push(float(candle.close))
+        state.push(float(candle.close), candle.tradingDate)
         self._processed_candles += 1
         self._last_sequence_number = candle.sequenceNumber
 
-        # Во время прогрева или нехватки данных — HOLD без расчёта
-        if candle.isWarmup or not state.ready():
+        # --- Определение сигнала ---
+        if candle.isWarmup:
             action, confidence = "HOLD", 0.0
-            reason = "warmup" if candle.isWarmup else "insufficient data"
+            reason = "warmup period"
+            position_effect = "NONE"
+            target_position = state.position
+
+        elif candle.sessionPhase in BLOCKED_SESSIONS:
+            # В закрытых сессиях не открываем позиции,
+            # но если есть открытая — явно закрываем
+            if state.position != 0:
+                action = "SELL" if state.position > 0 else "BUY"
+                confidence = 1.0
+                reason = f"session={candle.sessionPhase}: closing open position"
+                position_effect = "CLOSE"
+                target_position = 0
+            else:
+                action, confidence = "HOLD", 0.0
+                reason = f"session={candle.sessionPhase}: no new positions"
+                position_effect = "NONE"
+                target_position = 0
+
+        elif not state.ready():
+            action, confidence = "HOLD", 0.0
+            reason = (
+                f"insufficient data: {len(state._prices)}/{state.slow + 1} candles"
+            )
+            position_effect = "NONE"
+            target_position = state.position
+
         else:
             action, confidence, fast_sma, slow_sma = state.signal()
-            reason = f"fast_sma={fast_sma:.4f} slow_sma={slow_sma:.4f}"
+            if action == "BUY":
+                reason = (
+                    f"SMA crossover UP: fast={fast_sma:.4f} > slow={slow_sma:.4f}"
+                )
+                position_effect = "OPEN"
+                target_position = 1
+            elif action == "SELL":
+                reason = (
+                    f"SMA crossover DOWN: fast={fast_sma:.4f} < slow={slow_sma:.4f}"
+                )
+                position_effect = "OPEN"
+                target_position = -1
+            else:
+                reason = (
+                    f"no crossover: fast={fast_sma:.4f} slow={slow_sma:.4f}"
+                )
+                position_effect = "NONE"
+                target_position = state.position
+
+        # Обновляем позицию
+        state.apply(action)
 
         processing_ms = (time.perf_counter_ns() - start_ns) // 1_000_000
+
+        suggested_qty = 1 if action in ("BUY", "SELL") else 0
 
         rec_payload = RecommendationPayload(
             recommendationId=str(uuid.uuid4()),
             sourceEventId=event_id,
+            correlationId=correlation_id,
             runId=candle.runId,
             secretKey=self.cfg.secret_key,
             strategyId=self.cfg.strategy_id,
@@ -204,27 +264,36 @@ class KafkaWorker:
             sequenceNumber=candle.sequenceNumber,
             signal=action,
             confidence=confidence,
-            suggestedQuantity=1 if action != "HOLD" else 0,
+            suggestedQuantity=suggested_qty,
             dataQuality="OK",
             reason=reason,
             processingTimeMs=processing_ms,
+            metadata={
+                "positionEffect": position_effect,
+                "targetPosition": target_position,
+                "tradingDate": candle.tradingDate,
+                "sessionPhase": candle.sessionPhase,
+            },
         )
         envelope = MessageEnvelope(
             eventType="strategy.recommendation.created",
             producer=self.cfg.service_name,
             payload=rec_payload.to_dict(),
+            correlationId=correlation_id,
             causationId=event_id,
         )
         self._publish(producer, self.cfg.topic_recommendation, envelope)
         self._published_recommendations += 1
 
         logger.info(
-            "ticker=%s seq=%d action=%s confidence=%.1f ms=%d",
+            "ticker=%s runId=%s seq=%d action=%s confidence=%.1f ms=%d reason=%s",
             ticker,
+            candle.runId,
             candle.sequenceNumber,
             action,
             confidence,
             processing_ms,
+            reason,
         )
 
     # ------------------------------------------------------------------
@@ -314,7 +383,12 @@ class KafkaWorker:
                     event = json.loads(msg.value())
                     if event.get("eventType") == "market.candle.closed":
                         candle = CandleClosedPayload.from_dict(event["payload"])
-                        self._process_candle(event["eventId"], candle, producer)
+                        self._process_candle(
+                            event_id=event["eventId"],
+                            correlation_id=event.get("correlationId", event["eventId"]),
+                            candle=candle,
+                            producer=producer,
+                        )
 
                     candle_consumer.commit(message=msg, asynchronous=False)
 

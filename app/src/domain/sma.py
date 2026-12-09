@@ -2,21 +2,45 @@
 Алгоритм SMA Crossover.
 
 Содержит:
-- SmaState  — хранит скользящее окно цен закрытия для одного тикера
-              и вычисляет торговый сигнал по методу пересечения SMA.
+- SmaState  — хранит скользящее окно цен закрытия для одной пары (runId, ticker),
+              отслеживает текущую торговую дату и открытую позицию,
+              вычисляет торговый сигнал методом пересечения SMA.
+- SmaStateRegistry — реестр состояний, изолированных по (runId, ticker).
 - calculate_signal_from_candles — stateless-версия для REST API (/signals).
+
+Параметры стратегии:
+  SMA_FAST_PERIOD (default 10) — период быстрой SMA
+  SMA_SLOW_PERIOD (default 30) — период медленной SMA
+  Минимум свечей для расчёта: SMA_SLOW_PERIOD + 1
 """
 
 from collections import deque
 from typing import Literal
 
 
+# ---------------------------------------------------------------------------
+# Константы торговых сессий
+# ---------------------------------------------------------------------------
+
+BLOCKED_SESSIONS = frozenset({"FLATTEN", "OUTSIDE_MAIN_SESSION", "MAIN_SESSION_WARMUP"})
+
+
+# ---------------------------------------------------------------------------
+# Состояние одного инструмента в рамках одного прогона
+# ---------------------------------------------------------------------------
+
 class SmaState:
     """
-    Stateful-хранилище скользящего окна для потоковой обработки свечей из Kafka.
+    Stateful-хранилище для одной пары (runId, ticker).
 
-    Держит ровно slow+1 последних цен закрытия — минимум, необходимый
-    для детектирования пересечения Fast SMA и Slow SMA.
+    Изолирует состояние по прогонам и инструментам — состояния
+    разных инструментов и прогонов не смешиваются.
+
+    Отслеживает:
+    - скользящее окно цен закрытия (slow+1 цен)
+    - текущую торговую дату (trading_date) — сброс окна при смене даты не нужен,
+      так как SMA-алгоритм работает на непрерывном потоке свечей
+    - открытую позицию: +1 (лонг), -1 (шорт), 0 (нет позиции)
     """
 
     def __init__(self, fast: int, slow: int) -> None:
@@ -25,9 +49,20 @@ class SmaState:
         self.fast = fast
         self.slow = slow
         self._prices: deque[float] = deque(maxlen=slow + 1)
+        self._position: int = 0          # +1 лонг, -1 шорт, 0 нет позиции
+        self._last_trading_date: str = ""
 
-    def push(self, close: float) -> None:
-        """Добавить новую цену закрытия."""
+    # ------------------------------------------------------------------
+    # Публичный интерфейс
+    # ------------------------------------------------------------------
+
+    @property
+    def position(self) -> int:
+        return self._position
+
+    def push(self, close: float, trading_date: str) -> None:
+        """Добавить новую цену закрытия и зафиксировать торговую дату."""
+        self._last_trading_date = trading_date
         self._prices.append(close)
 
     def ready(self) -> bool:
@@ -40,6 +75,11 @@ class SmaState:
 
         Возвращает: (action, confidence, fast_sma, slow_sma)
         Вызывать только если ready() == True.
+
+        Правила управления позицией:
+        - BUY  только если позиция не открыта (position <= 0)
+        - SELL только если позиция не открыта (position >= 0)
+        - Иначе HOLD
         """
         prices = list(self._prices)
         prev_fast = sum(prices[-(self.fast + 1):-1]) / self.fast
@@ -47,12 +87,71 @@ class SmaState:
         cur_fast  = sum(prices[-self.fast:]) / self.fast
         cur_slow  = sum(prices[-self.slow:]) / self.slow
 
-        if prev_fast <= prev_slow and cur_fast > cur_slow:
+        crossover_up   = prev_fast <= prev_slow and cur_fast > cur_slow
+        crossover_down = prev_fast >= prev_slow and cur_fast < cur_slow
+
+        if crossover_up and self._position <= 0:
             return "BUY", 1.0, cur_fast, cur_slow
-        if prev_fast >= prev_slow and cur_fast < cur_slow:
+        if crossover_down and self._position >= 0:
             return "SELL", 1.0, cur_fast, cur_slow
         return "HOLD", 0.0, cur_fast, cur_slow
 
+    def apply(self, action: Literal["BUY", "SELL", "HOLD"]) -> None:
+        """Обновить позицию после публикации рекомендации."""
+        if action == "BUY":
+            self._position = 1
+        elif action == "SELL":
+            self._position = -1
+
+    def needs_close(self, trading_date: str) -> bool:
+        """
+        Проверить, нужно ли закрыть позицию.
+
+        Возвращает True если:
+        - Есть открытая позиция
+        - Торговая дата изменилась (новый торговый день)
+
+        Закрытие позиции на следующий торговый день — правило стратегии,
+        а не ограничение портфеля.
+        """
+        return (
+            self._position != 0
+            and self._last_trading_date != ""
+            and trading_date != self._last_trading_date
+        )
+
+    def close_position(self) -> None:
+        """Сбросить позицию в ноль."""
+        self._position = 0
+
+
+# ---------------------------------------------------------------------------
+# Реестр состояний по (runId, ticker)
+# ---------------------------------------------------------------------------
+
+class SmaStateRegistry:
+    """
+    Хранит SmaState для каждой пары (runId, ticker).
+
+    Гарантирует изоляцию состояний разных прогонов и инструментов.
+    """
+
+    def __init__(self, fast: int, slow: int) -> None:
+        self.fast = fast
+        self.slow = slow
+        self._states: dict[tuple[str, str], SmaState] = {}
+
+    def get(self, run_id: str, ticker: str) -> SmaState:
+        """Получить или создать состояние для пары (runId, ticker)."""
+        key = (run_id, ticker)
+        if key not in self._states:
+            self._states[key] = SmaState(self.fast, self.slow)
+        return self._states[key]
+
+
+# ---------------------------------------------------------------------------
+# Stateless-версия для REST API
+# ---------------------------------------------------------------------------
 
 def calculate_signal_from_candles(
     closes: list[float],

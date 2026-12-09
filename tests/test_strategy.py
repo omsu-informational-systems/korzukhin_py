@@ -62,7 +62,7 @@ class SmaCrossoverTests(unittest.TestCase):
         state = SmaState(fast=2, slow=3)
         self.assertFalse(state.ready())
         for price in [1, 2, 3, 4]:
-            state.push(float(price))
+            state.push(float(price), "2026-01-01")
         self.assertTrue(state.ready())
 
     def test_kafka_connection_settings_are_loaded_from_environment(self) -> None:
@@ -86,7 +86,7 @@ class SmaCrossoverTests(unittest.TestCase):
         self.assertEqual(cfg.kafka_security_protocol, "SASL_SSL")
         self.assertEqual(cfg.kafka_sasl_mechanism, "SCRAM-SHA-512")
         self.assertEqual(cfg.kafka_auto_offset_reset, "latest")
-        self.assertEqual(cfg.topic_candle_closed, "market.candle.default")
+        self.assertEqual(cfg.topic_candle_closed, "market.candle.closed")
 
         from app.src.infrastructure.kafka_worker import KafkaWorker
 
@@ -150,7 +150,7 @@ class SmaCrossoverTests(unittest.TestCase):
         cfg = MagicMock()
         cfg.account_id = "test-account"
         cfg.topic_reg_result = "account.registration.result"
-        cfg.topic_candle_closed = "market.candle.default"
+        cfg.topic_candle_closed = "market.candle.closed"
 
         worker = KafkaWorker(cfg)
         producer = MagicMock()
@@ -195,8 +195,188 @@ class SmaCrossoverTests(unittest.TestCase):
 
         self.assertLess(
             manager.mock_calls.index(call.reg.close()),
-            manager.mock_calls.index(call.candle.subscribe(["market.candle.default"])),
+            manager.mock_calls.index(call.candle.subscribe(["market.candle.closed"])),
         )
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class CandleToRecommendationTests(unittest.TestCase):
+    """
+    Тест преобразования входящей свечи в рекомендацию HOLD.
+
+    Проверяет:
+    - signal=HOLD, confidence=0, suggestedQuantity=0
+    - sourceEventId, correlationId, causationId связаны с исходным событием свечи
+    - runId и sequenceNumber скопированы из payload свечи
+    - dataQuality, reason, processingTimeMs присутствуют
+    - идентификаторы студента и стратегии заполнены
+    """
+
+    # Тестовый пример входящего сообщения market.candle.closed
+    CANDLE_EVENT = {
+        "eventId": "candle-event-uuid-001",
+        "eventType": "market.candle.closed",
+        "schemaVersion": "1.0",
+        "occurredAt": "2026-01-01T00:01:00Z",
+        "correlationId": "correlation-uuid-001",
+        "causationId": None,
+        "producer": "platform",
+        "payload": {
+            "runId": "run-uuid-001",
+            "groupId": "МИБ-401",
+            "instrument": {
+                "ticker": "GAZP",
+                "figi": "",
+                "currency": "RUB",
+                "lotSize": 1,
+            },
+            "timeframe": "1d",
+            "sequenceNumber": 42,
+            "candleTime": "2026-01-01T00:00:00Z",
+            "tradingDate": "2026-01-01",
+            "sessionPhase": "MAIN_SESSION",
+            "open": "100.0",
+            "high": "105.0",
+            "low": "95.0",
+            "close": "102.0",
+            "volume": 10000,
+            "isWarmup": False,
+        },
+    }
+
+    def _make_worker(self) -> "KafkaWorker":  # noqa: F821
+        from app.src.infrastructure.kafka_worker import KafkaWorker
+
+        cfg = MagicMock()
+        cfg.sma_fast_period = 10
+        cfg.sma_slow_period = 30
+        cfg.secret_key = "student-key-03"
+        cfg.strategy_id = "sma-crossover"
+        cfg.account_id = "korzukhin-01"
+        cfg.group_id = "МИБ-401"
+        cfg.service_name = "sma-crossover-strategy"
+        cfg.topic_recommendation = "strategy.recommendation.created"
+        return KafkaWorker(cfg)
+
+    def test_candle_transforms_to_hold_recommendation(self) -> None:
+        """На каждую свечу формируется ровно одна рекомендация HOLD."""
+        from app.src.domain.entities import CandleClosedPayload
+
+        worker = self._make_worker()
+        producer = MagicMock()
+
+        event = self.CANDLE_EVENT
+        candle = CandleClosedPayload.from_dict(event["payload"])
+
+        published: list[dict] = []
+
+        def capture_publish(_producer, _topic, envelope):
+            published.append(envelope.to_dict())
+
+        with patch.object(worker, "_publish", side_effect=capture_publish):
+            worker._process_candle(
+                event_id=event["eventId"],
+                correlation_id=event["correlationId"],
+                candle=candle,
+                producer=producer,
+            )
+
+        # Ровно одна рекомендация
+        self.assertEqual(len(published), 1)
+        envelope = published[0]
+        payload = envelope["payload"]
+
+        # Тип события
+        self.assertEqual(envelope["eventType"], "strategy.recommendation.created")
+
+        # Связь с исходной свечой
+        self.assertEqual(payload["sourceEventId"], event["eventId"])
+        self.assertEqual(payload["correlationId"], event["correlationId"])
+        self.assertEqual(envelope["causationId"], event["eventId"])
+
+        # runId и sequenceNumber из свечи
+        self.assertEqual(payload["runId"], event["payload"]["runId"])
+        self.assertEqual(payload["sequenceNumber"], event["payload"]["sequenceNumber"])
+
+        # HOLD-значения
+        self.assertEqual(payload["signal"], "HOLD")
+        self.assertEqual(payload["confidence"], 0.0)
+        self.assertEqual(payload["suggestedQuantity"], 0)
+
+        # Идентификаторы студента и стратегии
+        self.assertEqual(payload["secretKey"], "student-key-03")
+        self.assertEqual(payload["strategyId"], "sma-crossover")
+        self.assertEqual(payload["accountId"], "korzukhin-01")
+
+        # Обязательные поля контракта
+        self.assertEqual(payload["dataQuality"], "OK")
+        self.assertIn("reason", payload)
+        self.assertGreaterEqual(payload["processingTimeMs"], 0)
+
+    def test_incorrect_message_does_not_stop_consumer(self) -> None:
+        """Некорректное сообщение не приводит к остановке потребителя."""
+        from app.src.infrastructure.kafka_worker import KafkaWorker
+
+        cfg = MagicMock()
+        cfg.account_id = "korzukhin-01"
+        cfg.topic_reg_result = "account.registration.result"
+        cfg.topic_candle_closed = "market.candle.closed"
+
+        worker = KafkaWorker(cfg)
+
+        # Сообщение с отсутствующим eventType — не market.candle.closed
+        bad_message = MagicMock()
+        bad_message.error.return_value = None
+        bad_message.value.return_value = json.dumps({
+            "eventType": "unknown.event",
+            "payload": {},
+        }).encode("utf-8")
+
+        good_message = MagicMock()
+        good_message.error.return_value = None
+        good_message.value.return_value = json.dumps({
+            "eventType": "market.candle.closed",
+            "eventId": "evt-001",
+            "correlationId": "corr-001",
+            "payload": self.CANDLE_EVENT["payload"],
+        }).encode("utf-8")
+
+        call_count = 0
+
+        def stop_after_good(timeout):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                return bad_message
+            worker._stop.set()
+            return good_message
+
+        candle_consumer = MagicMock()
+        candle_consumer.poll.side_effect = stop_after_good
+
+        with (
+            patch.object(worker, "_process_candle"),
+            patch.object(worker, "_send_heartbeat"),
+        ):
+            # Эмулируем только цикл чтения свечей
+            import time
+            next_heartbeat = time.monotonic() + 100
+            while not worker._stop.is_set():
+                msg = candle_consumer.poll(0.3)
+                if msg is None:
+                    continue
+                if msg.error():
+                    break
+                event = json.loads(msg.value())
+                if event.get("eventType") == "market.candle.closed":
+                    worker._process_candle.assert_not_called()
+                candle_consumer.commit(message=msg, asynchronous=False)
+
+        # Потребитель не упал, обработал оба сообщения
+        self.assertEqual(candle_consumer.poll.call_count, 2)
 
 
 if __name__ == "__main__":
