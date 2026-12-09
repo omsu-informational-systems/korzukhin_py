@@ -41,7 +41,7 @@
 | `KAFKA_GROUP_ID` | — | ID группы потребителя Kafka; у каждого студента свой |
 | `KAFKA_TOPIC_REG_REQUEST` | `account.registration.request` | Топик запросов регистрации |
 | `KAFKA_TOPIC_REG_RESULT` | `account.registration.result` | Топик результатов регистрации |
-| `KAFKA_TOPIC_CANDLE_CLOSED` | `market.candle.default` | Свечной Kafka-топик (`market.candle.default` или `market.candle.internal`, выбрать согласованный с преподавателем); тип события — `market.candle.closed` |
+| `KAFKA_TOPIC_CANDLE_CLOSED` | `market.candle.closed` | Свечной Kafka-топик (согласуйте с преподавателем — может быть `market.candle.internal`); тип события — `market.candle.closed` |
 | `KAFKA_TOPIC_RECOMMENDATION` | `strategy.recommendation.created` | Топик торговых рекомендаций |
 | `KAFKA_TOPIC_HEARTBEAT` | `account.service.heartbeat` | Топик heartbeat |
 
@@ -66,13 +66,16 @@
 │       │   └── config.py                # Конфигурация из переменных окружения
 │       ├── domain/
 │       │   ├── entities.py              # Схемы сообщений платформы
-│       │   └── sma.py                   # Алгоритм SMA Crossover
+│       │   └── sma.py                   # Алгоритм SMA Crossover + SmaStateRegistry
 │       └── infrastructure/
 │           └── kafka_worker.py          # Подключение к Kafka
 ├── docs/
-│   └── project-description.md
+│   ├── project-description.md
+│   ├── architecture.md                  # Контекстная и компонентная схемы (C4)
+│   └── use-cases.md                     # Сценарии использования
 └── tests/
-    └── test_strategy.py
+    ├── test_strategy.py                 # Тесты алгоритма и API
+    └── test_lab4_strategy.py            # Тесты стратегии (лаб. 4)
 ```
 
 ## Сборка и запуск в Docker
