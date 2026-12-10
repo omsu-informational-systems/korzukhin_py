@@ -1,5 +1,59 @@
 # Сценарии использования сервиса SMA Crossover Strategy
 
+## Диаграмма вариантов использования (Use Case Diagram)
+
+```mermaid
+flowchart LR
+    Platform["Учебная платформа\n(через брокер Kafka)"]
+    Operator["Оператор /\nМониторинг"]
+
+    subgraph System ["Сервис sma-crossover-strategy"]
+        UC1(["UC-1: Регистрация сервиса\nна платформе"])
+        UC2(["UC-2: Обработка свечи и публикация\nторговой рекомендации"])
+        UC3(["UC-3: Подтверждение работоспособности\n(heartbeat)"])
+        UC4(["UC-4: Восстановление после\nразрыва соединения с брокером"])
+        UC5(["UC-5: Проверка состояния\nсервиса по HTTP"])
+    end
+
+    Platform <--> UC1
+    Platform <--> UC2
+    UC3 --> Platform
+    UC4 -.-> Platform
+    Operator --> UC5
+```
+
+## Диаграмма последовательности (основной поток UC-1 — UC-3)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant P as Учебная платформа
+    participant K as Apache Kafka
+    participant S as sma-crossover-strategy
+
+    Note over S,K: UC-1. Регистрация сервиса при старте
+    S->>K: account.registration.request
+    K-->>P: Доставка запроса регистрации
+    P->>K: account.registration.result (REGISTERED)
+    K-->>S: Подтверждение регистрации
+
+    Note over P,S: UC-2. Обработка закрытой свечи
+    P->>K: market.candle.closed
+    K-->>S: Получение события свечи
+    alt Корректная свеча
+        S->>S: Проверка сессии и расчёт сигнала SMA
+        S->>K: strategy.recommendation.created (1 событие)
+        S->>K: Подтверждение прочтения (commit offset)
+    else Некорректное сообщение (битый JSON или нет полей)
+        S->>S: Запись ошибки в журнал (без публикации)
+        S->>K: Подтверждение прочтения (commit offset)
+    end
+
+    Note over S,P: UC-3. Периодический пульс (каждые 5 секунд)
+    S->>K: account.service.heartbeat
+    K-->>P: Обновление статуса ONLINE
+```
+
 ## UC-1. Регистрация сервиса на платформе
 
 **Цель:** Зарегистрировать торговый сервис на учебной платформе, чтобы платформа могла связать поток рекомендаций со студентом, учебной группой и стратегией.

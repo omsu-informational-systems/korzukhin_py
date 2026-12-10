@@ -198,3 +198,16 @@ docker compose up -d --build
 ```bash
 docker compose down
 ```
+
+# Проверка всех модульных тестов
+
+```bash
+..\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+# Отдельная проверка модульных тестов (3 и 4 лаба)
+
+```bash
+..\.venv\Scripts\python.exe -m unittest tests/test_strategy.py -v
+..\.venv\Scripts\python.exe -m unittest tests/test_lab4_strategy.py -v
+```
