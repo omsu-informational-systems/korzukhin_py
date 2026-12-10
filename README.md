@@ -90,10 +90,14 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 
 2. Заполнить необходимые переменные окружения (особенно `KAFKA_USERNAME`, `KAFKA_PASSWORD`, `ACCOUNT_SECRET_KEY`).
 
-3. Собрать образ и запустить контейнер:
+3. Собрать образ:
 
 ```powershell
 docker build -t sma-crossover-strategy:latest .
+```
+4. Запустить контейнер:
+
+```powershell
 docker run --rm -d -p 8000:8000 --env-file .env --name sma-crossover-strategy sma-crossover-strategy:latest
 ```
 
@@ -117,7 +121,7 @@ docker stop sma-crossover-strategy
 
 Для проверки на коротком примере запустите контейнер с уменьшенными периодами:
 
-```bash
+```powershell
 docker run --rm -d -p 8000:8000 --env-file .env -e SMA_FAST_PERIOD=2 -e SMA_SLOW_PERIOD=3 --name sma-crossover-strategy sma-crossover-strategy:latest
 ```
 
@@ -177,37 +181,37 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000
 
 ## Тесты
 
-```bash
+```powershell
 docker run --rm sma-crossover-strategy:latest python -m unittest discover -s tests
 ```
 
 ## Подключение к PostgreSQL
 
-```bash
+```powershell
 docker compose up -d postgres
 docker compose ps
 ```
 ## Сборка базы данных
 
-```bash
+```powershell
 docker compose up -d --build
 ```
 
 ## Остановка контейнеров
 
-```bash
+```powershell
 docker compose down
 ```
 
 # Проверка всех модульных тестов
 
-```bash
+```powershell
 ..\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
 # Отдельная проверка модульных тестов (3 и 4 лаба)
 
-```bash
+```powershell
 ..\.venv\Scripts\python.exe -m unittest tests/test_strategy.py -v
 ..\.venv\Scripts\python.exe -m unittest tests/test_lab4_strategy.py -v
 ```
