@@ -41,7 +41,7 @@ class KafkaWorker:
         self._published_recommendations = 0
         self._last_sequence_number: int | None = None
 
-        # SMA-состояние по (runId, ticker)
+        # SMA-состояние по (runId, ticker) со сбросом окна на новую торговую дату
         self._registry = SmaStateRegistry(cfg.sma_fast_period, cfg.sma_slow_period)
 
         self._stop = threading.Event()
@@ -181,28 +181,32 @@ class KafkaWorker:
         ticker = candle.instrument.ticker
         state = self._registry.get(candle.runId, ticker)
 
-        # --- Закрытие внутридневной позиции на новый торговый день ---
-        if state.needs_close(candle.tradingDate):
-            state.close_position()
-            logger.info(
-                "ticker=%s runId=%s trading_date=%s позиция закрыта (новый торговый день)",
-                ticker, candle.runId, candle.tradingDate,
-            )
+        # Проверка переноса позиции и сброс окна индикатора на новую торговую дату
+        new_day_close_needed = state.needs_close(candle.tradingDate)
+        state.reset_for_new_day(candle.tradingDate)
 
         state.push(float(candle.close), candle.tradingDate)
         self._processed_candles += 1
         self._last_sequence_number = candle.sequenceNumber
 
         # --- Определение сигнала ---
-        if candle.isWarmup:
+        if new_day_close_needed:
+            # Страховка: если FLATTEN был пропущен и позиция осталась с прошлого дня
+            action = "SELL" if state.position > 0 else "BUY"
+            confidence = 1.0
+            reason = f"new tradingDate={candle.tradingDate}: closing leftover position"
+            position_effect = "CLOSE"
+            target_position = 0
+
+        elif candle.isWarmup:
             action, confidence = "HOLD", 0.0
             reason = "warmup period"
             position_effect = "NONE"
             target_position = state.position
 
         elif candle.sessionPhase in BLOCKED_SESSIONS:
-            # В закрытых сессиях не открываем позиции,
-            # но если есть открытая — явно закрываем
+            # В закрытых сессиях не открываем новые позиции,
+            # но если есть открытая — явно закрываем в 0
             if state.position != 0:
                 action = "SELL" if state.position > 0 else "BUY"
                 confidence = 1.0
@@ -229,14 +233,22 @@ class KafkaWorker:
                 reason = (
                     f"SMA crossover UP: fast={fast_sma:.4f} > slow={slow_sma:.4f}"
                 )
-                position_effect = "OPEN"
-                target_position = 1
+                if state.position < 0:
+                    position_effect = "CLOSE"
+                    target_position = 0
+                else:
+                    position_effect = "OPEN"
+                    target_position = 1
             elif action == "SELL":
                 reason = (
                     f"SMA crossover DOWN: fast={fast_sma:.4f} < slow={slow_sma:.4f}"
                 )
-                position_effect = "OPEN"
-                target_position = -1
+                if state.position > 0:
+                    position_effect = "CLOSE"
+                    target_position = 0
+                else:
+                    position_effect = "OPEN"
+                    target_position = -1
             else:
                 reason = (
                     f"no crossover: fast={fast_sma:.4f} slow={slow_sma:.4f}"
@@ -244,11 +256,10 @@ class KafkaWorker:
                 position_effect = "NONE"
                 target_position = state.position
 
-        # Обновляем позицию
-        state.apply(action)
+        # Синхронизируем внутреннюю позицию строго с target_position (-1, 0, +1)
+        state.set_position(target_position)
 
         processing_ms = (time.perf_counter_ns() - start_ns) // 1_000_000
-
         suggested_qty = 1 if action in ("BUY", "SELL") else 0
 
         rec_payload = RecommendationPayload(

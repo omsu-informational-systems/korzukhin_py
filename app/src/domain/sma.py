@@ -37,9 +37,8 @@ class SmaState:
     разных инструментов и прогонов не смешиваются.
 
     Отслеживает:
-    - скользящее окно цен закрытия (slow+1 цен)
-    - текущую торговую дату (trading_date) — сброс окна при смене даты не нужен,
-      так как SMA-алгоритм работает на непрерывном потоке свечей
+    - скользящее окно цен закрытия (slow+1 цен) отдельно для каждой торговой даты
+    - текущую торговую дату (trading_date)
     - открытую позицию: +1 (лонг), -1 (шорт), 0 (нет позиции)
     """
 
@@ -103,6 +102,10 @@ class SmaState:
         elif action == "SELL":
             self._position = -1
 
+    def set_position(self, position: int) -> None:
+        """Установить целевую позицию (-1, 0, +1)."""
+        self._position = position
+
     def needs_close(self, trading_date: str) -> bool:
         """
         Проверить, нужно ли закрыть позицию.
@@ -119,6 +122,11 @@ class SmaState:
             and self._last_trading_date != ""
             and trading_date != self._last_trading_date
         )
+
+    def reset_for_new_day(self, trading_date: str) -> None:
+        """Сбросить окно индикатора при смене торговой даты."""
+        if self._last_trading_date and trading_date != self._last_trading_date:
+            self._prices.clear()
 
     def close_position(self) -> None:
         """Сбросить позицию в ноль."""

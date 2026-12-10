@@ -5,18 +5,18 @@
 - сигналы BUY, SELL, HOLD
 - период прогрева (warmup и insufficient data)
 - изоляцию состояний по (runId, ticker)
-- фильтр sessionPhase (FLATTEN, OUTSIDE_MAIN_SESSION)
-- закрытие внутридневной позиции на новый торговый день
-- metadata.positionEffect и metadata.targetPosition
-- suggestedQuantity для BUY/SELL
+- фильтр sessionPhase (FLATTEN, OUTSIDE_MAIN_SESSION), включая повторный FLATTEN
+- сброс окна индикаторов и закрытие внутридневной позиции на новый торговый день
+- обработку свечей в календарный выходной
+- закрытие открытого лонга по обратному пересечению SELL
+- воспроизводимость расчёта на одинаковой последовательности свечей
+- metadata.positionEffect, metadata.targetPosition и suggestedQuantity
 """
 
-import json
 import unittest
-from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
-from app.src.domain.sma import BLOCKED_SESSIONS, SmaState, SmaStateRegistry
+from app.src.domain.sma import SmaState, SmaStateRegistry
 
 
 # ---------------------------------------------------------------------------
@@ -70,8 +70,15 @@ def _make_worker() -> "KafkaWorker":  # noqa: F821
     return KafkaWorker(cfg)
 
 
-def _process(worker, closes, trading_date=DATE_1, session_phase="MAIN_SESSION",
-             is_warmup=False, ticker="GAZP", run_id=RUN_ID) -> dict:
+def _process(
+    worker,
+    closes,
+    trading_date=DATE_1,
+    session_phase="MAIN_SESSION",
+    is_warmup=False,
+    ticker="GAZP",
+    run_id=RUN_ID,
+) -> dict:
     """Прогнать список цен через воркер, вернуть последний опубликованный payload."""
     from app.src.domain.entities import CandleClosedPayload
 
@@ -116,7 +123,7 @@ class TestSmaState(unittest.TestCase):
         self.assertFalse(state.ready())
         state.push(6.0, DATE_1)
         self.assertTrue(state.ready())
-        action, confidence, fast, slow = state.signal()
+        action, confidence, _, _ = state.signal()
         self.assertEqual(action, "BUY")
         self.assertEqual(confidence, 1.0)
 
@@ -165,7 +172,7 @@ class TestSmaState(unittest.TestCase):
     def test_needs_close_on_new_trading_date(self):
         state = SmaState(fast=2, slow=3)
         state.push(100.0, DATE_1)
-        state._position = 1  # Симулируем открытую позицию
+        state.set_position(1)
         self.assertTrue(state.needs_close(DATE_2))
         self.assertFalse(state.needs_close(DATE_1))
 
@@ -220,7 +227,8 @@ class TestProcessCandle(unittest.TestCase):
         """FLATTEN без открытой позиции → HOLD."""
         worker = _make_worker()
         payload = _process(
-            worker, [5.0, 4.0, 3.0, 6.0],
+            worker,
+            [5.0, 4.0, 3.0, 6.0],
             session_phase="FLATTEN",
         )
         self.assertEqual(payload["signal"], "HOLD")
@@ -228,29 +236,36 @@ class TestProcessCandle(unittest.TestCase):
         self.assertEqual(payload["metadata"]["positionEffect"], "NONE")
 
     def test_blocked_session_closes_open_position(self):
-        """FLATTEN с открытой позицией → закрывающий сигнал."""
+        """FLATTEN с открытой позицией → один закрывающий сигнал, затем HOLD."""
         worker = _make_worker()
         # Сначала открываем позицию BUY в нормальной сессии
         _process(worker, [5.0, 4.0, 3.0, 6.0])
-        # Затем приходит свеча FLATTEN
-        payload = _process(
-            worker, [6.0],
-            session_phase="FLATTEN",
-        )
-        self.assertEqual(payload["signal"], "SELL")
-        self.assertEqual(payload["metadata"]["positionEffect"], "CLOSE")
-        self.assertEqual(payload["metadata"]["targetPosition"], 0)
+
+        # Первая свеча FLATTEN — закрываем лонг в 0
+        payload1 = _process(worker, [6.0], session_phase="FLATTEN")
+        self.assertEqual(payload1["signal"], "SELL")
+        self.assertEqual(payload1["suggestedQuantity"], 1)
+        self.assertEqual(payload1["metadata"]["positionEffect"], "CLOSE")
+        self.assertEqual(payload1["metadata"]["targetPosition"], 0)
+
+        # Вторая свеча FLATTEN — позиция уже 0, должен быть HOLD
+        payload2 = _process(worker, [6.0], session_phase="FLATTEN")
+        self.assertEqual(payload2["signal"], "HOLD")
+        self.assertEqual(payload2["suggestedQuantity"], 0)
+        self.assertEqual(payload2["metadata"]["positionEffect"], "NONE")
+        self.assertEqual(payload2["metadata"]["targetPosition"], 0)
 
     def test_outside_main_session_produces_hold(self):
         worker = _make_worker()
         payload = _process(
-            worker, [5.0, 4.0, 3.0, 6.0],
+            worker,
+            [5.0, 4.0, 3.0, 6.0],
             session_phase="OUTSIDE_MAIN_SESSION",
         )
         self.assertEqual(payload["signal"], "HOLD")
 
     def test_position_closes_on_new_trading_date(self):
-        """Открытая позиция закрывается при смене торговой даты."""
+        """Открытая позиция явно закрывается при смене торговой даты."""
         from app.src.domain.entities import CandleClosedPayload
 
         worker = _make_worker()
@@ -263,26 +278,70 @@ class TestProcessCandle(unittest.TestCase):
             # День 1 — открываем BUY
             for i, close in enumerate([5.0, 4.0, 3.0, 6.0]):
                 candle = CandleClosedPayload.from_dict(
-                    _make_candle_payload(close=str(close), trading_date=DATE_1,
-                                        sequence_number=i + 1)
+                    _make_candle_payload(
+                        close=str(close),
+                        trading_date=DATE_1,
+                        sequence_number=i + 1,
+                    )
                 )
                 worker._process_candle(f"d1-{i}", f"c1-{i}", candle, MagicMock())
 
-            # День 2 — первая свеча должна закрыть позицию
+            # День 2 — первая свеча должна явно закрыть оставшийся лонг
             candle = CandleClosedPayload.from_dict(
-                _make_candle_payload(close="100.0", trading_date=DATE_2,
-                                     sequence_number=5)
+                _make_candle_payload(
+                    close="100.0",
+                    trading_date=DATE_2,
+                    sequence_number=5,
+                )
             )
             worker._process_candle("d2-0", "c2-0", candle, MagicMock())
 
-        # Последний сигнал дня 1 — BUY
         self.assertEqual(published[3]["signal"], "BUY")
-        # Первый сигнал дня 2 — позиция была +1, пришёл новый день
-        # Позиция сброшена, сигнал зависит от данных (HOLD при insufficient)
         last = published[4]
-        self.assertIn(last["signal"], ("HOLD", "BUY", "SELL"))
-        # Убеждаемся что tradingDate в metadata обновилась
+        self.assertEqual(last["signal"], "SELL")
+        self.assertEqual(last["suggestedQuantity"], 1)
+        self.assertEqual(last["metadata"]["positionEffect"], "CLOSE")
+        self.assertEqual(last["metadata"]["targetPosition"], 0)
         self.assertEqual(last["metadata"]["tradingDate"], DATE_2)
+
+    def test_indicator_window_resets_on_new_trading_date(self):
+        """Окно индикатора хранится отдельно для каждой торговой даты (п. 8)."""
+        worker = _make_worker()
+        # В день 1 накапливаем 3 свечи (до пересечения не хватает одной)
+        _process(worker, [5.0, 4.0, 3.0], trading_date=DATE_1)
+        # В день 2 приходит 6.0 — окно сброшено, данных за новый день недостаточно
+        payload = _process(worker, [6.0], trading_date=DATE_2)
+        self.assertEqual(payload["signal"], "HOLD")
+        self.assertIn("insufficient", payload["reason"])
+        self.assertEqual(payload["metadata"]["tradingDate"], DATE_2)
+
+    def test_weekend_candles_are_not_dropped(self):
+        """Свечи на календарный выходной (суббота) обрабатываются штатно (п. 8)."""
+        worker = _make_worker()
+        saturday = "2026-01-03"
+        payload = _process(worker, [5.0, 4.0, 3.0, 6.0], trading_date=saturday)
+        self.assertEqual(payload["signal"], "BUY")
+        self.assertEqual(payload["metadata"]["tradingDate"], saturday)
+
+    def test_sell_crossover_closes_open_long(self):
+        """Обратное пересечение вниз при открытом лонге закрывает позицию в 0."""
+        worker = _make_worker()
+        # [5, 4, 3, 6] открывает лонг (+1), 2.0 → HOLD, 1.0 → пересечение вниз (SELL)
+        payload = _process(worker, [5.0, 4.0, 3.0, 6.0, 2.0, 1.0])
+        self.assertEqual(payload["signal"], "SELL")
+        self.assertEqual(payload["suggestedQuantity"], 1)
+        self.assertEqual(payload["metadata"]["positionEffect"], "CLOSE")
+        self.assertEqual(payload["metadata"]["targetPosition"], 0)
+
+    def test_reproducibility_on_same_sequence(self):
+        """Одинаковая последовательность свечей даёт идентичный результат."""
+        sequence = [5.0, 4.0, 3.0, 6.0, 2.0, 1.0]
+        p1 = _process(_make_worker(), sequence)
+        p2 = _process(_make_worker(), sequence)
+        self.assertEqual(p1["signal"], p2["signal"])
+        self.assertEqual(p1["confidence"], p2["confidence"])
+        self.assertEqual(p1["suggestedQuantity"], p2["suggestedQuantity"])
+        self.assertEqual(p1["metadata"], p2["metadata"])
 
     def test_states_isolated_by_run_id(self):
         """Два прогона не смешивают состояния."""
