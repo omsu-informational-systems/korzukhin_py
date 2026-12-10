@@ -180,3 +180,21 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```bash
 docker run --rm sma-crossover-strategy:latest python -m unittest discover -s tests
 ```
+
+## Подключение к PostgreSQL
+
+```bash
+docker compose up -d postgres
+docker compose ps
+```
+## Сборка базы данных
+
+```bash
+docker compose up -d --build
+```
+
+## Остановка контейнеров
+
+```bash
+docker compose down
+```
