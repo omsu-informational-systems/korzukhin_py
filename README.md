@@ -212,6 +212,6 @@ docker compose down
 # Отдельная проверка модульных тестов (3 и 4 лаба)
 
 ```powershell
-..\.venv\Scripts\python.exe -m unittest tests/test_strategy.py -v
+..\.venv\Scripts\python.exe -m unittest tests/test_lab3_strategy.py -v
 ..\.venv\Scripts\python.exe -m unittest tests/test_lab4_strategy.py -v
 ```
