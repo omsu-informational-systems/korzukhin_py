@@ -50,12 +50,12 @@
 ## Структура проекта
 
 ```
-├── .env.example
 ├── .dockerignore
+├── .env.example
 ├── .gitignore
 ├── Dockerfile
-├── requirements.txt
 ├── README.md
+├── requirements.txt
 ├── app/
 │   ├── main.py                          # Точка входа
 │   └── src/
