@@ -337,19 +337,31 @@ class KafkaWorker:
                     if msg.error():
                         raise RuntimeError(f"Ошибка чтения reg_result: {msg.error()}")
 
-                    event = json.loads(msg.value())
+                    try:
+                        event = json.loads(msg.value())
+                        if not isinstance(event, dict):
+                            raise ValueError("Сообщение регистрации должно быть JSON-объектом")
+                    except (json.JSONDecodeError, UnicodeDecodeError, TypeError, ValueError) as parse_err:
+                        logger.warning("Пропущено некорректное сообщение в reg_result: %s", parse_err)
+                        reg_consumer.commit(message=msg, asynchronous=False)
+                        continue
+
+                    payload_data = event.get("payload")
+                    if not isinstance(payload_data, dict):
+                        payload_data = {}
+
                     is_mine = (
                         event.get("eventType") == "account.registration.result"
                         and (
                             event.get("causationId") == reg_envelope.eventId
-                            or event.get("payload", {}).get("accountId") == self.cfg.account_id
+                            or payload_data.get("accountId") == self.cfg.account_id
                         )
                     )
                     if not is_mine:
                         continue
 
                     reg_consumer.commit(message=msg, asynchronous=False)
-                    result = RegistrationResultPayload.from_dict(event.get("payload", {}))
+                    result = RegistrationResultPayload.from_dict(payload_data)
 
                     if result.status == "REGISTERED":
                         logger.info("Регистрация подтверждена (reason=%s)", result.reason)
@@ -391,12 +403,38 @@ class KafkaWorker:
                     if msg.error():
                         raise RuntimeError(f"Ошибка чтения свечей: {msg.error()}")
 
-                    event = json.loads(msg.value())
-                    if event.get("eventType") == "market.candle.closed":
-                        candle = CandleClosedPayload.from_dict(event["payload"])
+                    try:
+                        event = json.loads(msg.value())
+                        if not isinstance(event, dict):
+                            raise ValueError("Сообщение должно быть JSON-объектом")
+                        event_type = event.get("eventType")
+                        candle = None
+                        event_id = ""
+                        correlation_id = ""
+                        if event_type == "market.candle.closed":
+                            event_id = event["eventId"]
+                            correlation_id = event.get("correlationId") or event_id
+                            payload_data = event["payload"]
+                            if not isinstance(payload_data, dict):
+                                raise ValueError("Поле payload должно быть JSON-объектом")
+                            candle = CandleClosedPayload.from_dict(payload_data)
+                            float(candle.close)  # проверка корректности цены
+                    except (
+                        json.JSONDecodeError,
+                        UnicodeDecodeError,
+                        AttributeError,
+                        KeyError,
+                        TypeError,
+                        ValueError,
+                    ) as parse_err:
+                        logger.warning("Пропущено некорректное сообщение: %s", parse_err)
+                        candle_consumer.commit(message=msg, asynchronous=False)
+                        continue
+
+                    if candle is not None:
                         self._process_candle(
-                            event_id=event["eventId"],
-                            correlation_id=event.get("correlationId", event["eventId"]),
+                            event_id=event_id,
+                            correlation_id=correlation_id,
                             candle=candle,
                             producer=producer,
                         )

@@ -109,7 +109,6 @@ class SmaCrossoverTests(unittest.TestCase):
 
     def test_health_endpoint_format(self) -> None:
         from app.src.api.router import build_router
-        from app.src.infrastructure.kafka_worker import KafkaWorker
 
         mock_cfg = MagicMock(spec=AppConfig)
         mock_cfg.service_name = "sma-crossover-strategy"
@@ -117,11 +116,7 @@ class SmaCrossoverTests(unittest.TestCase):
         mock_cfg.sma_fast_period = 10
         mock_cfg.sma_slow_period = 30
 
-        mock_worker = MagicMock(spec=KafkaWorker)
-        mock_worker.status = "UP"
-        mock_worker.error_details = ""
-
-        router = build_router(mock_cfg, mock_worker)
+        router = build_router(mock_cfg)
         health_route = next(route for route in router.routes if route.path == "/health")
         response = asyncio.run(health_route.endpoint())
         content = json.loads(response.body)
@@ -133,16 +128,8 @@ class SmaCrossoverTests(unittest.TestCase):
                 "status": "UP",
                 "service": "sma-crossover-strategy",
                 "version": "1.0.0",
-                "components": {"kafka": {"status": "UP", "details": ""}},
             },
         )
-
-        mock_worker.status = "DOWN"
-        mock_worker.error_details = "TimeoutError"
-        response = asyncio.run(health_route.endpoint())
-        content = json.loads(response.body)
-        self.assertEqual(content["status"], "DEGRADED")
-        self.assertEqual(content["components"]["kafka"]["details"], "TimeoutError")
 
     def test_registration_consumer_closes_before_candle_consumption(self) -> None:
         from app.src.infrastructure.kafka_worker import KafkaWorker

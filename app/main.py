@@ -10,9 +10,9 @@ from contextlib import asynccontextmanager
 import uvicorn
 from fastapi import FastAPI
 
+from app.src.api.router import build_router
 from app.src.core.config import AppConfig
 from app.src.infrastructure.kafka_worker import KafkaWorker
-from app.src.api.router import build_router
 
 logging.basicConfig(
     level=logging.INFO,
@@ -36,7 +36,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.include_router(build_router(cfg, worker))
+app.include_router(build_router(cfg))
 
 
 if __name__ == "__main__":
