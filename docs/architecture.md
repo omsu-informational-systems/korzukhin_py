@@ -1,6 +1,6 @@
 # Архитектурные схемы сервиса (C4 Model)
 
-Отдельные файлы схем: [diagrams/context.md](diagrams/context.md) · [diagrams/components.md](diagrams/components.md) · [diagrams/sequence.md](diagrams/sequence.md) · [diagrams/use-cases.md](diagrams/use-cases.md)
+Отдельные файлы схем: [diagrams/context.md](diagrams/context.md) · [diagrams/components.md](diagrams/components.md)
 
 ---
 

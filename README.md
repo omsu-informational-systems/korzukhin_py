@@ -3,11 +3,12 @@
 * **Автор:** Корзухин Михаил / МИБ-401
 * **Назначение:** Микросервис стратегии SMA Crossover — формирует торговые сигналы на основе пересечения быстрой и медленной простых скользящих средних по ценам закрытия свечей. Подключается к преподавательской платформе через Apache Kafka. Состояние стратегии хранится в PostgreSQL и восстанавливается после перезапуска.
 * **Проектный документ:** [docs/project-description.md](docs/project-description.md)
-* **Архитектурные схемы:** [docs/architecture.md](docs/architecture.md)
+* **Архитектурные схемы (ЛР2):** [docs/architecture.md](docs/architecture.md)
   * [Контекстная схема](docs/diagrams/context.md)
   * [Компонентная схема](docs/diagrams/components.md)
+* **Сценарии использования (ЛР3):** [docs/use-cases.md](docs/use-cases.md)
+  * [Диаграмма вариантов использования](docs/diagrams/use-case-diagram.md)
   * [Диаграмма последовательности](docs/diagrams/sequence.md)
-  * [Диаграмма вариантов использования](docs/diagrams/use-cases.md)
 * **Сценарии использования:** [docs/use-cases.md](docs/use-cases.md)
 * **План работ:** [GitHub Projects](https://github.com/orgs/omsu-informational-systems/projects/2/views/1)
 

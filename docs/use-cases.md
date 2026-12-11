@@ -1,5 +1,9 @@
 # Сценарии использования сервиса SMA Crossover Strategy
 
+Отдельные файлы диаграмм: [diagrams/use-case-diagram.md](diagrams/use-case-diagram.md) · [diagrams/sequence.md](diagrams/sequence.md)
+
+---
+
 ## Диаграмма вариантов использования (Use Case Diagram)
 
 ```mermaid
