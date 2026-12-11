@@ -203,15 +203,45 @@ docker compose up -d --build
 docker compose down
 ```
 
-# Проверка всех модульных тестов
+## Проверка всех модульных тестов
+
+При запущенном контейнере `sma-crossover-strategy`:
 
 ```powershell
-..\.venv\Scripts\python.exe -m unittest discover -s tests -v
+docker exec sma-crossover-strategy python -m unittest discover -s tests -v
 ```
 
-# Отдельная проверка модульных тестов (3 и 4 лаба)
+Или без предварительного запуска сервисов (в одноразовом контейнере):
 
 ```powershell
-..\.venv\Scripts\python.exe -m unittest tests/test_lab3_strategy.py -v
-..\.venv\Scripts\python.exe -m unittest tests/test_lab4_strategy.py -v
+docker compose run --rm --no-deps app python -m unittest discover -s tests -v
+```
+
+## База данных и миграции (5 лаба)
+
+Схема PostgreSQL создаётся и обновляется только версионируемыми миграциями Alembic (`alembic/versions/`).
+
+Применить миграции вручную:
+```powershell
+docker exec sma-crossover-strategy alembic upgrade head
+```
+
+Проверить текущую ревизию и таблицы:
+```powershell
+docker exec sma-crossover-strategy alembic current
+'\dt' | docker exec -i sma-postgres sh -c 'psql -U $POSTGRES_USER -d$POSTGRES_DB'
+```
+
+## Проверка всех тестов
+
+```powershell
+docker exec sma-crossover-strategy python -m unittest discover -s tests -v
+```
+
+## Отдельный запуск тестов по лабораторным
+
+```powershell
+docker exec sma-crossover-strategy python -m unittest tests/test_lab3_strategy.py -v
+docker exec sma-crossover-strategy python -m unittest tests/test_lab4_strategy.py -v
+docker exec sma-crossover-strategy python -m unittest tests/test_lab5_persistence.py -v
 ```

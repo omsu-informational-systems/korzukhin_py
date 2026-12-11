@@ -1,7 +1,7 @@
 """
 Точка входа приложения.
 
-Инициализирует конфигурацию, Kafka-воркер и FastAPI-приложение.
+Инициализирует конфигурацию, репозиторий PostgreSQL, Kafka-воркер и FastAPI-приложение.
 """
 
 import logging
@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from app.src.api.router import build_router
 from app.src.core.config import AppConfig
 from app.src.infrastructure.kafka_worker import KafkaWorker
+from app.src.infrastructure.repository import StrategyRepository
 
 logging.basicConfig(
     level=logging.INFO,
@@ -20,7 +21,8 @@ logging.basicConfig(
 )
 
 cfg = AppConfig.load()
-worker = KafkaWorker(cfg)
+repo = StrategyRepository()
+worker = KafkaWorker(cfg, repo=repo)
 
 
 @asynccontextmanager
@@ -28,6 +30,7 @@ async def lifespan(_: FastAPI):
     worker.start()
     yield
     worker.stop()
+    repo.close()
 
 
 app = FastAPI(

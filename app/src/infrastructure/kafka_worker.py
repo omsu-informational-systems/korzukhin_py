@@ -1,13 +1,15 @@
 """
 Kafka-воркер: регистрация на платформе, чтение свечей,
-расчёт SMA-сигнала, публикация рекомендаций и heartbeat.
+расчёт SMA-сигнала, сохранение в PostgreSQL, публикация рекомендаций и heartbeat.
 """
 
+import copy
 import json
 import logging
 import threading
 import time
 import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 from confluent_kafka import Consumer, Producer
@@ -17,18 +19,43 @@ from app.src.domain.entities import (
     CandleClosedPayload,
     HeartbeatPayload,
     MessageEnvelope,
+    RecommendationPayload,
     RegistrationRequestPayload,
     RegistrationResultPayload,
-    RecommendationPayload,
 )
 from app.src.domain.sma import BLOCKED_SESSIONS, SmaStateRegistry
+from app.src.infrastructure.repository import (
+    CandleRecord,
+    RecommendationRecord,
+    StrategyRepository,
+    StrategyStateRecord,
+)
 
 logger = logging.getLogger("kafka_worker")
 
 
+def _extract_candle_time(candle: CandleClosedPayload) -> datetime:
+    for attr in ("closeTime", "closedAt", "openTime", "timestamp", "time", "candleTime"):
+        raw = getattr(candle, attr, None)
+        if isinstance(raw, datetime):
+            return raw if raw.tzinfo else raw.replace(tzinfo=timezone.utc)
+        if isinstance(raw, str) and raw:
+            try:
+                dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+                return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+            except ValueError:
+                pass
+    return datetime.now(timezone.utc)
+
+
 class KafkaWorker:
-    def __init__(self, cfg: AppConfig) -> None:
+    def __init__(
+        self,
+        cfg: AppConfig,
+        repo: StrategyRepository | None = None,
+    ) -> None:
         self.cfg = cfg
+        self._repo = repo
         self.instance_id = str(uuid.uuid4())
         self.started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
@@ -53,7 +80,53 @@ class KafkaWorker:
     # Публичный интерфейс
     # ------------------------------------------------------------------
 
+    def restore_state(self) -> int:
+        """Восстанавливает окно свечей, позиции и last_sequence_number из PostgreSQL."""
+        if self._repo is None:
+            return 0
+
+        states = self._repo.load_all_states()
+        restored = 0
+        max_seq: int | None = None
+
+        for st in states:
+            state = self._registry.get(st.run_id, st.ticker)
+            if st.last_trading_date:
+                state.reset_for_new_day(st.last_trading_date)
+                window_size = max(self.cfg.sma_slow_period, st.slow_period) + 1
+                candles = self._repo.load_candle_window(
+                    run_id=st.run_id,
+                    ticker=st.ticker,
+                    trading_date=st.last_trading_date,
+                    limit=window_size,
+                )
+                for row in candles:
+                    state.push(float(row["close"]), st.last_trading_date)
+            state.set_position(st.current_position)
+
+            if max_seq is None or st.last_sequence_number > max_seq:
+                max_seq = st.last_sequence_number
+            restored += 1
+
+        if max_seq is not None:
+            self._last_sequence_number = max_seq
+
+        counters = self._repo.get_counters()
+        self._processed_candles = counters["processed_candles"]
+        self._published_recommendations = counters["published_recommendations"]
+
+        logger.info(
+            "Восстановлено состояний из БД: %d (last_seq=%s, candles=%d, published=%d)",
+            restored,
+            self._last_sequence_number,
+            self._processed_candles,
+            self._published_recommendations,
+        )
+        return restored
+
     def start(self) -> None:
+        if self._repo is not None:
+            self.restore_state()
         self._thread.start()
         logger.info("KafkaWorker запущен (instance=%s)", self.instance_id)
 
@@ -177,21 +250,30 @@ class KafkaWorker:
         producer: Producer,
     ) -> None:
         start_ns = time.perf_counter_ns()
-
         ticker = candle.instrument.ticker
+
+        # Шаг 3: защита от повторной доставки свечи до изменения состояния и публикации
+        if self._repo is not None and self._repo.is_event_processed(event_id):
+            logger.info(
+                "Пропущен дубликат свечи: sourceEventId=%s ticker=%s seq=%d",
+                event_id,
+                ticker,
+                candle.sequenceNumber,
+            )
+            return
+
         state = self._registry.get(candle.runId, ticker)
+        state_backup = copy.deepcopy(state.__dict__) if hasattr(state, "__dict__") else None
 
         # Проверка переноса позиции и сброс окна индикатора на новую торговую дату
         new_day_close_needed = state.needs_close(candle.tradingDate)
         state.reset_for_new_day(candle.tradingDate)
 
-        state.push(float(candle.close), candle.tradingDate)
-        self._processed_candles += 1
-        self._last_sequence_number = candle.sequenceNumber
+        close_val = float(candle.close)
+        state.push(close_val, candle.tradingDate)
 
         # --- Определение сигнала ---
         if new_day_close_needed:
-            # Страховка: если FLATTEN был пропущен и позиция осталась с прошлого дня
             action = "SELL" if state.position > 0 else "BUY"
             confidence = 1.0
             reason = f"new tradingDate={candle.tradingDate}: closing leftover position"
@@ -205,8 +287,6 @@ class KafkaWorker:
             target_position = state.position
 
         elif candle.sessionPhase in BLOCKED_SESSIONS:
-            # В закрытых сессиях не открываем новые позиции,
-            # но если есть открытая — явно закрываем в 0
             if state.position != 0:
                 action = "SELL" if state.position > 0 else "BUY"
                 confidence = 1.0
@@ -261,9 +341,10 @@ class KafkaWorker:
 
         processing_ms = (time.perf_counter_ns() - start_ns) // 1_000_000
         suggested_qty = 1 if action in ("BUY", "SELL") else 0
+        recommendation_id = str(uuid.uuid4())
 
         rec_payload = RecommendationPayload(
-            recommendationId=str(uuid.uuid4()),
+            recommendationId=recommendation_id,
             sourceEventId=event_id,
             correlationId=correlation_id,
             runId=candle.runId,
@@ -293,8 +374,75 @@ class KafkaWorker:
             correlationId=correlation_id,
             causationId=event_id,
         )
+
+        # Шаги 3–4: сохраняем свечу, рекомендацию и состояние в одной транзакции ДО публикации
+        if self._repo is not None:
+            candle_rec = CandleRecord(
+                source_event_id=event_id,
+                run_id=candle.runId,
+                ticker=ticker,
+                sequence_number=candle.sequenceNumber,
+                trading_date=candle.tradingDate,
+                candle_time=_extract_candle_time(candle),
+                open=float(getattr(candle, "open", close_val) or close_val),
+                high=float(getattr(candle, "high", close_val) or close_val),
+                low=float(getattr(candle, "low", close_val) or close_val),
+                close=close_val,
+                volume=float(getattr(candle, "volume", 0.0) or 0.0),
+                session_phase=candle.sessionPhase,
+                is_warmup=bool(candle.isWarmup),
+            )
+            rec_rec = RecommendationRecord(
+                event_id=recommendation_id,
+                source_event_id=event_id,
+                run_id=candle.runId,
+                ticker=ticker,
+                sequence_number=candle.sequenceNumber,
+                action=action,
+                confidence=confidence,
+                target_position=target_position,
+                position_effect=position_effect,
+                reason=reason,
+            )
+            state_rec = StrategyStateRecord(
+                run_id=candle.runId,
+                ticker=ticker,
+                current_position=target_position,
+                last_trading_date=candle.tradingDate,
+                last_sequence_number=candle.sequenceNumber,
+                last_source_event_id=event_id,
+                fast_period=self.cfg.sma_fast_period,
+                slow_period=self.cfg.sma_slow_period,
+            )
+            try:
+                saved = self._repo.save_candle_recommendation_and_state(
+                    candle=candle_rec,
+                    recommendation=rec_rec,
+                    state=state_rec,
+                )
+            except Exception:
+                if state_backup is not None:
+                    state.__dict__.clear()
+                    state.__dict__.update(state_backup)
+                raise
+
+            if not saved:
+                if state_backup is not None:
+                    state.__dict__.clear()
+                    state.__dict__.update(state_backup)
+                logger.info(
+                    "Конфликт уникальности sourceEventId=%s — повторная публикация отменена",
+                    event_id,
+                )
+                return
+
         self._publish(producer, self.cfg.topic_recommendation, envelope)
+        if self._repo is not None:
+            self._repo.mark_recommendation_published(event_id)
+
+        self._processed_candles += 1
         self._published_recommendations += 1
+        self._last_sequence_number = candle.sequenceNumber
 
         logger.info(
             "ticker=%s runId=%s seq=%d action=%s confidence=%.1f ms=%d reason=%s",
