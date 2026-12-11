@@ -89,7 +89,7 @@
 
 ## Сборка и запуск
 
-### С PostgreSQL (рекомендуется, ЛР5)
+### С PostgreSQL
 
 ```powershell
 docker compose up -d --build
@@ -107,7 +107,7 @@ docker exec sma-crossover-strategy alembic upgrade head
 docker compose down
 ```
 
-### Без PostgreSQL (ЛР1–ЛР4)
+### Без PostgreSQL
 
 ```powershell
 docker build -t sma-crossover-strategy:latest .
