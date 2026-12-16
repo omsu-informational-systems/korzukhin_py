@@ -110,6 +110,12 @@ docker compose down
 
 ### Без PostgreSQL
 
+Если `.env` ещё не существует, создать его из шаблона. Не перезаписывайте уже настроенный `.env`:
+
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+```
+
 ```powershell
 docker build -t sma-crossover-strategy:latest .
 docker run --rm -d -p 8000:8000 --env-file .env --name sma-crossover-strategy sma-crossover-strategy:latest
@@ -125,6 +131,12 @@ docker stop sma-crossover-strategy
 
 ```powershell
 curl.exe -i http://localhost:8000/health
+```
+
+Посмотреть логи контейнера:
+
+```powershell
+docker logs --tail 200 sma-crossover-strategy
 ```
 
 Документация API: `http://localhost:8000/docs`
