@@ -135,6 +135,13 @@ docker compose down
 ```powershell
 docker stop sma-postgres
 ```
+
+Перезапуск сервиса:
+
+```powershell
+docker compose restart app
+```
+
 ### Без PostgreSQL
 
 Если `.env` ещё не существует, создать его из шаблона. Не перезаписывайте уже настроенный `.env`:
