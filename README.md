@@ -102,12 +102,15 @@ docker compose up -d --build
 docker exec sma-crossover-strategy alembic upgrade head
 ```
 
-Остановить:
+Остановить (2 способа):
 
 ```powershell
 docker compose down
 ```
 
+```powershell
+docker stop sma-postgres
+```
 ### Без PostgreSQL
 
 Если `.env` ещё не существует, создать его из шаблона. Не перезаписывайте уже настроенный `.env`:
@@ -116,8 +119,15 @@ docker compose down
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
+Собрать:
+
 ```powershell
 docker build -t sma-crossover-strategy:latest .
+```
+
+Запустить:
+
+```powershell
 docker run --rm -d -p 8000:8000 --env-file .env --name sma-crossover-strategy sma-crossover-strategy:latest
 ```
 
@@ -151,9 +161,21 @@ docker exec sma-crossover-strategy python -m unittest discover -s tests -v
 
 По лабораторным:
 
+3 лабa:
+
 ```powershell
 docker exec sma-crossover-strategy python -m unittest tests/test_lab3_strategy.py -v
+```
+
+4 лаба:
+
+```powershell
 docker exec sma-crossover-strategy python -m unittest tests/test_lab4_strategy.py -v
+```
+
+5 лаба:
+
+```powershell
 docker exec sma-crossover-strategy python -m unittest tests/test_lab5_persistence.py -v
 ```
 
