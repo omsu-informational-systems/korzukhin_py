@@ -102,6 +102,30 @@ docker compose up -d --build
 docker exec sma-crossover-strategy alembic upgrade head
 ```
 
+Проверить историю миграций:
+
+```powershell
+docker exec sma-crossover-strategy alembic history
+```
+
+Проверить, какая миграция применена:
+
+```powershell
+docker exec sma-crossover-strategy alembic current
+```
+
+Проверка таблиц:
+
+```powershell
+docker exec sma-postgres psql -U postgres -d smastrategy -c "\dt"
+```
+
+Проверка совпадения идентификаторов source_event_id:
+
+```powershell
+docker exec sma-postgres psql -U postgres -d smastrategy -c "SELECT r.source_event_id, c.source_event_id FROM recommendations r JOIN candles c ON r.source_event_id = c.source_event_id LIMIT 10;"
+```
+
 Остановить (2 способа):
 
 ```powershell
